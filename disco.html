@@ -1,0 +1,260 @@
+<!--
+Digital Scratch Card — Single-file HTML
+Features:
+- Virtual scratch-off using HTML5 canvas (pointer & touch support)
+- Randomly selects an offer from a customizable list or reads from URL query (?offer=0..n)
+- Generates a unique coupon code per reveal (simple client-side random code)
+- Copy coupon button and shareable link generation (?code=XYZ&offer=2)
+- Works as a static file (no server required) — host on GitHub Pages, Netlify, Vercel, or any static file host.
+
+How to use:
+1. Save this file as `digital-scratch-card.html`.
+2. Upload to any static hosting or open locally in a modern browser.
+3. Customize `OFFERS` array below to change text, background, and colors.
+
+Note: This is client-side only. If you need server-side single-use codes or tracking, you'll need a backend.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Scratch Card — Reveal Your Offer</title>
+  <style>
+    :root{--bg:#f4f6fb;--card:#fff;--accent:#ff6b6b;--muted:#6b7280}
+    *{box-sizing:border-box}
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial;margin:0;background:linear-gradient(180deg,var(--bg),#eef2ff);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .container{width:100%;max-width:420px}
+    .card{background:var(--card);border-radius:16px;box-shadow:0 10px 30px rgba(16,24,40,0.08);padding:20px}
+    h1{font-size:1.25rem;margin:0 0 8px}
+    p.small{margin:0 0 12px;color:var(--muted);font-size:0.95rem}
+    .scratch-wrap{position:relative;border-radius:12px;overflow:hidden;background:linear-gradient(90deg,#fff,#fafafa);padding:18px}
+    .prize{min-height:120px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px}
+    .prize .title{font-weight:700;font-size:1.1rem}
+    .prize .subtitle{color:var(--muted);font-size:0.95rem}
+    canvas.scratch{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+    .controls{display:flex;gap:8px;margin-top:12px}
+    .btn{flex:1;padding:10px;border-radius:10px;border:0;font-weight:600;cursor:pointer}
+    .btn.primary{background:var(--accent);color:white}
+    .btn.ghost{background:#f3f4f6;color:#111}
+    .meta{margin-top:10px;display:flex;gap:8px;align-items:center;justify-content:space-between}
+    .code-box{background:#111;padding:8px 12px;border-radius:8px;color:white;font-family:monospace}
+    .small-note{font-size:0.82rem;color:var(--muted);margin-top:10px}
+    .footer{margin-top:14px;text-align:center;color:var(--muted);font-size:0.86rem}
+    @media (max-width:420px){.card{padding:14px}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Scratch & Reveal</h1>
+      <p class="small">Virtually scratch the card to reveal your special offer. Share the link or copy the code once revealed.</p>
+
+      <div class="scratch-wrap" id="scratchWrap">
+        <div class="prize" id="prize">
+          <div class="title" id="prizeTitle">Loading offer...</div>
+          <div class="subtitle" id="prizeSubtitle">Tap and drag to scratch</div>
+          <div class="code-box" id="couponBox" style="display:none">CODE-XXXX</div>
+        </div>
+        <canvas class="scratch" id="scratchCanvas"></canvas>
+      </div>
+
+      <div class="controls">
+        <button class="btn primary" id="regenBtn">New Card</button>
+        <button class="btn ghost" id="copyBtn">Copy Code</button>
+      </div>
+
+      <div class="meta">
+        <div class="small-note">Progress: <span id="percent">0%</span></div>
+        <div class="small-note">Status: <span id="status">Not revealed</span></div>
+      </div>
+
+      <div class="footer">Open this file from any web host. For one-time codes or analytics, integrate with your backend.</div>
+    </div>
+  </div>
+
+  <script>
+    // --------- Customize offers here ----------
+    const OFFERS = [
+      {title: 'FLAT 50 OFF', subtitle: 'Use on orders above ₹499'},
+      {title: '10% OFF', subtitle: 'Applies to all items'},
+      {title: 'FREE DELIVERY', subtitle: 'No minimum order'},
+      {title: 'BUY 1 GET 1', subtitle: 'Selected items only'},
+      {title: '₹100 CASHBACK', subtitle: 'On next purchase'}
+    ];
+    // -----------------------------------------
+
+    const canvas = document.getElementById('scratchCanvas');
+    const wrap = document.getElementById('scratchWrap');
+    const prizeTitle = document.getElementById('prizeTitle');
+    const prizeSubtitle = document.getElementById('prizeSubtitle');
+    const couponBox = document.getElementById('couponBox');
+    const percentEl = document.getElementById('percent');
+    const statusEl = document.getElementById('status');
+    const regenBtn = document.getElementById('regenBtn');
+    const copyBtn = document.getElementById('copyBtn');
+
+    let ctx, isDrawing=false, lastPos={x:0,y:0}, revealThreshold=0.55; // 55% scratched
+    let currentOfferIndex=0; let couponCode = '';
+
+    function pickOfferFromQuery(){
+      const params = new URLSearchParams(location.search);
+      const offer = params.get('offer');
+      const code = params.get('code');
+      if(offer!==null && !isNaN(parseInt(offer)) && OFFERS[parseInt(offer)]){
+        currentOfferIndex = parseInt(offer);
+      } else {
+        currentOfferIndex = Math.floor(Math.random()*OFFERS.length);
+      }
+      if(code){ couponCode = code; }
+    }
+
+    function randomCode(len=8){
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let s=''; for(let i=0;i<len;i++) s += chars[Math.floor(Math.random()*chars.length)];
+      return s;
+    }
+
+    function resizeCanvas(){
+      const rect = wrap.getBoundingClientRect();
+      canvas.width = Math.max(300, Math.floor(rect.width));
+      canvas.height = Math.max(140, Math.floor(rect.height));
+      drawOverlay();
+    }
+
+    function drawOverlay(){
+      ctx = canvas.getContext('2d');
+      // fill with metallic gray
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#bdbdbd';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      // add subtle noise stripes
+      const g = ctx.createLinearGradient(0,0,canvas.width,canvas.height);
+      g.addColorStop(0,'rgba(0,0,0,0.03)'); g.addColorStop(1,'rgba(255,255,255,0.02)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      // top sheen
+      ctx.fillStyle = 'rgba(255,255,255,0.02)'; ctx.fillRect(0,0,canvas.width,canvas.height/2);
+      // shadow inner
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = 'rgba(0,0,0,0)';
+      // set brush settings
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.lineCap = 'round'; ctx.lineJoin='round'; ctx.lineWidth = Math.max(28, Math.floor(canvas.width*0.06));
+    }
+
+    function getPointerPos(e){
+      const rect = canvas.getBoundingClientRect();
+      const p = (e.touches && e.touches[0]) || e;
+      return {x: (p.clientX - rect.left) * (canvas.width / rect.width), y: (p.clientY - rect.top) * (canvas.height / rect.height)};
+    }
+
+    function startDraw(e){ e.preventDefault(); isDrawing=true; lastPos=getPointerPos(e); drawDot(lastPos); }
+    function endDraw(e){ isDrawing=false; checkRevealAmount(); }
+    function moveDraw(e){ if(!isDrawing) return; e.preventDefault(); const pos=getPointerPos(e); ctx.beginPath(); ctx.moveTo(lastPos.x,lastPos.y); ctx.lineTo(pos.x,pos.y); ctx.stroke(); lastPos=pos; updatePercent(); }
+
+    function drawDot(pos){ ctx.beginPath(); ctx.arc(pos.x,pos.y,ctx.lineWidth/2,0,Math.PI*2); ctx.fill(); }
+
+    function updatePercent(){
+      const img = ctx.getImageData(0,0,canvas.width,canvas.height);
+      let cleared=0; for(let i=3;i<img.data.length;i+=4){ if(img.data[i] === 0) cleared++; }
+      const total = canvas.width*canvas.height;
+      const fraction = cleared/total;
+      percentEl.textContent = Math.round(fraction*100)+'%';
+    }
+
+    function checkRevealAmount(){
+      // approximate cleared fraction
+      const img = ctx.getImageData(0,0,canvas.width,canvas.height);
+      let cleared=0; for(let i=3;i<img.data.length;i+=4){ if(img.data[i] === 0) cleared++; }
+      const fraction = cleared/(canvas.width*canvas.height);
+      if(fraction >= revealThreshold){
+        // fully reveal
+        canvas.style.pointerEvents='none';
+        canvas.parentNode.removeChild(canvas);
+        revealPrize();
+      }
+    }
+
+    function revealPrize(){
+      couponBox.style.display='block';
+      if(!couponCode) couponCode = randomCode(8);
+      couponBox.textContent = couponCode;
+      statusEl.textContent = 'Revealed';
+      percentEl.textContent = '100%';
+      // update URL so user can share
+      const newParams = new URLSearchParams(location.search);
+      newParams.set('offer', currentOfferIndex);
+      newParams.set('code', couponCode);
+      const newUrl = location.pathname + '?' + newParams.toString();
+      window.history.replaceState({},'', newUrl);
+    }
+
+    function setupInteractions(){
+      // pointer events
+      canvas.addEventListener('pointerdown', startDraw);
+      window.addEventListener('pointerup', endDraw);
+      canvas.addEventListener('pointermove', moveDraw);
+      // fallback for touch
+      canvas.addEventListener('touchstart', startDraw, {passive:false});
+      canvas.addEventListener('touchmove', moveDraw, {passive:false});
+      canvas.addEventListener('touchend', endDraw);
+
+      // buttons
+      regenBtn.addEventListener('click', ()=>{ init(true); });
+      copyBtn.addEventListener('click', ()=>{
+        if(couponBox.style.display === 'none'){
+          alert('Reveal the code first by scratching the card.'); return;
+        }
+        navigator.clipboard.writeText(couponCode).then(()=>{ alert('Code copied: '+couponCode); }).catch(()=>{ prompt('Copy this code:', couponCode); });
+      });
+
+      // window resize
+      window.addEventListener('resize', ()=>{ resizeCanvas(); });
+    }
+
+    function init(forceNew=false){
+      // reset UI
+      if(forceNew){ couponCode=''; }
+      pickOfferFromQuery();
+      const offer = OFFERS[currentOfferIndex];
+      prizeTitle.textContent = offer.title;
+      prizeSubtitle.textContent = offer.subtitle;
+      couponBox.style.display='none';
+      statusEl.textContent = 'Not revealed';
+      percentEl.textContent = '0%';
+
+      // ensure canvas exists
+      if(!document.getElementById('scratchCanvas')){
+        const c = document.createElement('canvas'); c.className='scratch'; c.id='scratchCanvas'; wrap.appendChild(c);
+      }
+
+      // reassign canvas variable and ctx
+      const newCanvas = document.getElementById('scratchCanvas');
+      // replace event listeners by cloning
+      canvas = newCanvas;
+      resizeCanvas();
+      // reset drawing context
+      ctx = canvas.getContext('2d');
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.lineCap = 'round'; ctx.lineJoin='round'; ctx.lineWidth = Math.max(28, Math.floor(canvas.width*0.06));
+      // small timeout to ensure size
+      setTimeout(()=>{ drawOverlay(); },50);
+    }
+
+    // initial setup
+    pickOfferFromQuery();
+    // initialize canvas context and interactions
+    resizeCanvas();
+    setupInteractions();
+
+    // If user loaded with ?offer=INDEX&code=CODE and code exists, pre-set code but keep overlay until scratched
+    const params = new URLSearchParams(location.search);
+    if(params.get('code')){ couponCode = params.get('code'); }
+
+    // draw overlay after small delay
+    setTimeout(()=>{ drawOverlay(); },80);
+  </script>
+</body>
+</html>
